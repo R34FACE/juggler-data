@@ -1,10 +1,10 @@
-const CACHE_NAME = "juggler-data-v26";
+const CACHE_NAME = "juggler-data-v27";
 const ASSETS = [
   "./",
   "./index.html",
-  "./styles.css?v=26",
-  "./app.js?v=26",
-  "./manifest.json?v=26",
+  "./styles.css?v=27",
+  "./app.js?v=27",
+  "./manifest.json?v=27",
   "./icons/icon.svg"
 ];
 
