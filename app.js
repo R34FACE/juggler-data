@@ -351,10 +351,11 @@ function replaceRecordsInDb(records, options = {}) {
   return withRecordsStore("readwrite", (store) => {
     const next = records.map(compactRecordForStorage);
     const nextIds = new Set(next.map((record) => record.id));
+    const allowedRemovedIds = new Set(options.allowedRemovedIds || []);
     const request = store.getAllKeys();
     request.onsuccess = () => {
       const presentIds = request.result || [];
-      if (!options.allowRemoval && presentIds.some((id) => !nextIds.has(id))) {
+      if (presentIds.some((id) => !nextIds.has(id) && !allowedRemovedIds.has(id))) {
         console.error("IndexedDBの想定外のデータ消失を防止しました。タブを再読み込みしてください。");
         store.transaction.abort();
         return;
@@ -3678,7 +3679,7 @@ async function deleteFilteredRecordsWithBackup() {
   const ids = new Set(targets.map((r) => r.id));
   const prev = state.records;
   state.records = state.records.filter((record) => !ids.has(record.id));
-  try { await saveRecords({ allowRemoval: true }); } catch (error) { state.records = prev; alert(`完全削除に失敗しました。\n${error.name}: ${error.message}`); return; }
+  try { await saveRecords({ allowedRemovedIds: ids }); } catch (error) { state.records = prev; alert(`完全削除に失敗しました。\n${error.name}: ${error.message}`); return; }
   renderAll();
 }
 
@@ -6219,7 +6220,7 @@ function importRecordsCsv(file) {
     const action = chooseDuplicateImportAction(duplicates.length);
     if (action === "cancel") return;
 
-    const previousRecords = state.records;
+    const previousRecords = [...state.records];
     let addedCount = 0;
     let overwrittenCount = 0;
     let skippedCount = 0;
@@ -6245,7 +6246,8 @@ function importRecordsCsv(file) {
       state.records = state.records.filter((_, index) => !duplicateIndexesToRemove.has(index));
     }
 
-    return saveRecords().then(() => {
+    const allowedRemovedIds = [...duplicateIndexesToRemove].map((index) => previousRecords[index]?.id).filter(Boolean);
+    return saveRecords({ allowedRemovedIds }).then(() => {
       renderAll();
       alert(`CSV取込が完了しました。追加: ${addedCount}件 / 上書き: ${overwrittenCount}件 / 未取込: ${skippedCount}件`);
     }).catch((error) => {
