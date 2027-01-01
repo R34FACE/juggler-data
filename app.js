@@ -81,9 +81,14 @@ document.addEventListener("DOMContentLoaded", async () => {
     state.recordsStorageReady = true;
     setRecordsStorageActionsDisabled(false);
     refreshRecordEvaluations();
+    const previousCount = Number(localStorage.getItem(LAST_NONEMPTY_COUNT_KEY) || 0);
+    if (!state.records.length && previousCount > 0) {
+      alert(`警告：前回の保存件数は${previousCount}件ですが、現在は0件です。新規保存・全削除・復旧操作の前に外部バックアップと保存データ復旧画面を確認してください。`);
+    }
   }
   addDraftRow();
   renderAll();
+  updateExternalBackupReminder();
 });
 
 function loadJson(key, fallback) {
@@ -341,9 +346,23 @@ function replaceRecordsInDb(records, options = {}) {
   if (!options.allowEmpty && (!Array.isArray(records) || records.length === 0)) {
     throw new Error("空データによるIndexedDB全置換を防止しました。");
   }
+  // Guard within the same readwrite transaction: a stale tab cannot erase
+  // records added in another tab, or silently replace a larger dataset.
   return withRecordsStore("readwrite", (store) => {
-    store.clear();
-    records.map(compactRecordForStorage).forEach((record) => store.put(record));
+    const next = records.map(compactRecordForStorage);
+    const nextIds = new Set(next.map((record) => record.id));
+    const request = store.getAllKeys();
+    request.onsuccess = () => {
+      const presentIds = request.result || [];
+      if (!options.allowRemoval && presentIds.some((id) => !nextIds.has(id))) {
+        console.error("IndexedDBの想定外のデータ消失を防止しました。タブを再読み込みしてください。");
+        store.transaction.abort();
+        return;
+      }
+      store.clear();
+      next.forEach((record) => store.put(record));
+    };
+    request.onerror = () => { store.transaction.abort(); };
   });
 }
 
@@ -828,9 +847,9 @@ function importRecordsJson(file) {
   });
 }
 
-async function saveRecords() {
+async function saveRecords(options = {}) {
   if (!ensureRecordsStorageReady()) throw new Error("保存データを読み込み中です。");
-  await replaceRecordsInDb(state.records);
+  await replaceRecordsInDb(state.records, options);
 }
 
 async function requestPersistentStorage() {
@@ -863,6 +882,36 @@ async function getStorageUsageText() {
   return `${Math.round(total / 1024)}KB`;
 }
 
+const EXTERNAL_BACKUP_LAST_REQUEST_KEY = "slotRecords.lastExternalBackupRequest.v1";
+const LAST_NONEMPTY_COUNT_KEY = "slotRecords.lastNonemptyCount.v1";
+const BACKUP_REMINDER_INTERVAL_MS = 7 * 24 * 60 * 60 * 1000;
+
+function markExternalBackupRequested() {
+  try {
+    localStorage.setItem(EXTERNAL_BACKUP_LAST_REQUEST_KEY, String(Date.now()));
+  } catch (error) {
+    console.warn("バックアップ日付の記録に失敗しました:", error);
+  }
+  updateExternalBackupReminder();
+}
+
+function updateExternalBackupReminder() {
+  const panel = $("#externalBackupReminder");
+  if (!panel) return;
+  const last = Number(localStorage.getItem(EXTERNAL_BACKUP_LAST_REQUEST_KEY) || 0);
+  const age = Date.now() - last;
+  panel.hidden = !state.records.length || (last > 0 && age < BACKUP_REMINDER_INTERVAL_MS);
+}
+
+function downloadFullSafetyBackup() {
+  if (!ensureRecordsStorageReady()) return;
+  if (!state.records.length) return alert("バックアップするデータがありません。");
+  const filename = `juggler-backup_${todayString()}_${state.records.length}records.json`;
+  exportRecordsJson(filename, state.records);
+  markExternalBackupRequested();
+  alert(`${state.records.length}件のJSONダウンロードを開始しました。端末のダウンロードフォルダにファイルが保存されたことを確認してください。端末外にもコピーしておくと安全です。`);
+}
+
 function updateStorageStatus(message) {
   const storageStatus = $("#storageStatus");
   if (storageStatus) storageStatus.textContent = message;
@@ -872,6 +921,10 @@ async function refreshStorageStatus() {
   const storageStatus = $("#storageStatus");
   if (!storageStatus) return;
   storageStatus.textContent = `保存 ${state.records.length}件 / IndexedDB保存`;
+  if (state.records.length) {
+    try { localStorage.setItem(LAST_NONEMPTY_COUNT_KEY, String(state.records.length)); } catch (error) { console.warn("保存件数の記録に失敗しました:", error); }
+  }
+  updateExternalBackupReminder();
 
   try {
     const usage = await getStorageUsageText();
@@ -3625,7 +3678,7 @@ async function deleteFilteredRecordsWithBackup() {
   const ids = new Set(targets.map((r) => r.id));
   const prev = state.records;
   state.records = state.records.filter((record) => !ids.has(record.id));
-  try { await saveRecords(); } catch (error) { state.records = prev; alert(`完全削除に失敗しました。\n${error.name}: ${error.message}`); return; }
+  try { await saveRecords({ allowRemoval: true }); } catch (error) { state.records = prev; alert(`完全削除に失敗しました。\n${error.name}: ${error.message}`); return; }
   renderAll();
 }
 
@@ -3651,6 +3704,7 @@ function bindRecords() {
     state.sort.key = key;
     renderRecords();
   });
+  $("#downloadFullSafetyBackupButton")?.addEventListener("click", downloadFullSafetyBackup);
   $("#exportLatestRecordsButton").addEventListener("click", () => exportRecordsCsv("slot-records_latest.csv"));
   $("#exportDatedRecordsButton").addEventListener("click", () => exportRecordsCsv(`slot-records_${formatLocalDate(new Date())}.csv`));
   $("#reevaluateRecordsButton").addEventListener("click", reevaluateSavedRecords);
@@ -3691,6 +3745,7 @@ function bindRecords() {
     state.editingRecordId = null;
     try {
       await clearRecordsDb();
+      try { localStorage.setItem(LAST_NONEMPTY_COUNT_KEY, "0"); } catch {}
     } catch (error) {
       state.records = previousRecords;
       console.error("全台データ削除エラー:", error);
