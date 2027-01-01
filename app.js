@@ -3683,7 +3683,28 @@ async function deleteFilteredRecordsWithBackup() {
   renderAll();
 }
 
+function showArchivedRecordsOnly() {
+  if (!ensureRecordsStorageReady()) return;
+  state.recordsScopeIds = null;
+  clearSelectedRecordIds();
+  ["filterDate", "filterStore", "filterMachine", "filterUnit", "filterRating", "filterMemoTag", "filterStoreText", "filterMachineText", "filterUnitText"].forEach((id) => {
+    const el = $("#" + id);
+    if (el) el.value = "";
+  });
+  ["filterPositive", "filterAOnly"].forEach((id) => {
+    const el = $("#" + id);
+    if (el) el.checked = false;
+  });
+  const archive = $("#filterArchiveStatus");
+  if (archive) archive.value = "archived";
+  renderFilterOptions();
+  renderRecords();
+  const count = state.records.filter((record) => record.archived === true).length;
+  if (!count) alert("除外データが見つかりませんでした。復旧CSVに除外情報が含まれているか確認してください。");
+}
+
 function bindRecords() {
+  $("#showArchivedRecordsButton")?.addEventListener("click", showArchivedRecordsOnly);
   ["filterDate", "filterStore", "filterMachine", "filterUnit", "filterRating", "filterMemoTag", "filterPositive", "filterAOnly", "filterArchiveStatus", "filterStoreText", "filterMachineText", "filterUnitText"].forEach((id) => {
     const element = $(`#${id}`);
     if (!element) return;
